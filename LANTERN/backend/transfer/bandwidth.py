@@ -49,6 +49,7 @@ class BandwidthController:
         with self._lock:
             active_count = len(self._active_transfers)
             priority = self._active_transfers.get(transfer_id, "MEDIUM")
+            total_weight = sum(PRIORITY_WEIGHTS.get(p, 2.0) for p in self._active_transfers.values()) or 1.0
 
         if active_count == 0:
             return
@@ -66,7 +67,6 @@ class BandwidthController:
 
         # Calculate weight fraction when global bandwidth limit is enforced
         weight = PRIORITY_WEIGHTS.get(priority, 2.0)
-        total_weight = sum(PRIORITY_WEIGHTS.get(p, 2.0) for p in self._active_transfers.values()) or 1.0
         allocated_mbps = self.limit_mbps * (weight / total_weight)
 
         # Minimum delay based on allocated bits per second

@@ -159,7 +159,13 @@ const TransfersModule = {
     // 3. Transfer progress
     API.on("TRANSFER_PROGRESS", (data) => {
       if (!this.activeJobs[data.transfer_id]) {
-        this.activeJobs[data.transfer_id] = { id: data.transfer_id };
+        this.activeJobs[data.transfer_id] = {
+          id: data.transfer_id,
+          status: "IN_PROGRESS",
+          priority: "MEDIUM",
+        };
+      } else if (!this.activeJobs[data.transfer_id].status) {
+        this.activeJobs[data.transfer_id].status = "IN_PROGRESS";
       }
       Object.assign(this.activeJobs[data.transfer_id], data);
       this.renderActiveTransfers();
@@ -542,231 +548,330 @@ const TransfersModule = {
     }
 
     if (jobs.length === 0) {
-      container.innerHTML = `
-        <div class="modern-empty-state">
-          <div class="empty-state-icon-glow">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>
-            </svg>
+      if (!container.querySelector(".modern-empty-state")) {
+        container.innerHTML = `
+          <div class="modern-empty-state">
+            <div class="empty-state-icon-glow">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>
+              </svg>
+            </div>
+            <h3 class="empty-state-title">No Active Data Transfers</h3>
+            <p class="empty-state-desc">Transfers initiated to or from other local LAN nodes will stream in real time here with chunk-level metrics.</p>
+            <div class="empty-state-actions">
+              <button class="btn btn-secondary btn-sm" onclick="window.switchTab('tab-home')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                <span>Stage New Transfer</span>
+              </button>
+            </div>
           </div>
-          <h3 class="empty-state-title">No Active Data Transfers</h3>
-          <p class="empty-state-desc">Transfers initiated to or from other local LAN nodes will stream in real time here with chunk-level metrics.</p>
-          <div class="empty-state-actions">
-            <button class="btn btn-secondary btn-sm" onclick="window.switchTab('tab-home')">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-              <span>Stage New Transfer</span>
+        `;
+      }
+      return;
+    }
+
+    // Clear empty state if transitioning from 0 jobs to >= 1 jobs
+    const emptyEl = container.querySelector(".modern-empty-state");
+    if (emptyEl) {
+      emptyEl.remove();
+    }
+
+    // Index existing cards by transfer ID and prune dismissed/removed cards
+    const activeIds = new Set(jobs.map((j) => j.id));
+    const existingCards = new Map();
+    Array.from(container.children).forEach((el) => {
+      const tid = el.dataset && el.dataset.transferId;
+      if (!tid || !activeIds.has(tid)) {
+        el.remove();
+      } else {
+        existingCards.set(tid, el);
+      }
+    });
+
+    // Update cards in-place during progress ticks so buttons are never destroyed mid-click
+    jobs.forEach((job) => {
+      const stateKey = `${job.status || "IN_PROGRESS"}|${job.direction || "OUTGOING"}`;
+      const existingCard = existingCards.get(job.id);
+
+      if (existingCard && existingCard.dataset.stateKey === stateKey) {
+        this.updateTransferCardElement(existingCard, job);
+      } else {
+        const newCard = this.createTransferCardElement(job, stateKey);
+        if (existingCard) {
+          existingCard.replaceWith(newCard);
+        } else {
+          container.appendChild(newCard);
+        }
+      }
+    });
+  },
+
+  updateTransferCardElement(card, job) {
+    const bytesEl = card.querySelector(".transfer-bytes-text");
+    if (bytesEl) {
+      bytesEl.textContent = `${formatBytes(job.transferred_bytes || 0)} / ${formatBytes(job.total_bytes || 0)}`;
+    }
+
+    const speedEl = card.querySelector(".transfer-speed");
+    if (speedEl) {
+      speedEl.textContent = `${job.speed_mbps || 0} MB/s`;
+    }
+
+    const chunkEl = card.querySelector(".transfer-chunk-size");
+    if (chunkEl) {
+      if (job.chunk_size_kb) {
+        chunkEl.textContent = `(Chunk: ${job.chunk_size_kb}KB)`;
+        chunkEl.style.display = "";
+      } else {
+        chunkEl.style.display = "none";
+      }
+    }
+
+    const percentEl = card.querySelector(".transfer-percent");
+    if (percentEl) {
+      percentEl.textContent = `${job.percent || 0}%`;
+    }
+
+    const etaEl = card.querySelector(".transfer-eta");
+    if (etaEl) {
+      if (job.eta_seconds > 0) {
+        etaEl.textContent = `(${job.eta_seconds}s remaining)`;
+        etaEl.style.display = "";
+      } else {
+        etaEl.style.display = "none";
+      }
+    }
+
+    const fillEl = card.querySelector(".progress-fill");
+    if (fillEl) {
+      fillEl.style.width = `${job.percent || 0}%`;
+    }
+
+    const currentPrio = (job.priority || "MEDIUM").toUpperCase();
+    card.querySelectorAll(".fdm-prio-btn").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-prio") === currentPrio);
+    });
+
+    const readonlyPrioEl = card.querySelector(".fdm-prio-readonly-value");
+    if (readonlyPrioEl) {
+      readonlyPrioEl.textContent = currentPrio === "MEDIUM" ? "Normal" : currentPrio;
+    }
+  },
+
+  createTransferCardElement(job, stateKey) {
+    const card = document.createElement("div");
+    card.className = "transfer-card";
+    card.dataset.transferId = job.id;
+    card.dataset.stateKey = stateKey;
+
+    const isIncoming = job.direction === "INCOMING";
+    const dirIcon = isIncoming
+      ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="17" x2="7" y1="7" y2="17"/><polyline points="17 17 7 17 7 7"/></svg>`
+      : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="7" x2="17" y1="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>`;
+    const dirText = isIncoming ? "Receiving from" : "Sending to";
+    const peerText = job.peer_username || "Peer";
+
+    let statusBadgeClass = "badge-neutral";
+    if (job.status === "IN_PROGRESS") statusBadgeClass = "badge-info";
+    if (job.status === "PAUSED") statusBadgeClass = "badge-warning";
+    if (job.status === "COMPLETED") statusBadgeClass = "badge-success";
+    if (job.status === "FAILED") statusBadgeClass = "badge-danger";
+    if (job.status === "REJECTED") statusBadgeClass = "badge-warning";
+    if (job.status === "CANCELLED") statusBadgeClass = "badge-neutral";
+
+    let progressClass = "";
+    if (job.status === "COMPLETED") progressClass = "progress-success";
+    if (job.status === "FAILED" || job.status === "REJECTED") progressClass = "progress-danger";
+
+    const currentPrio = (job.priority || "MEDIUM").toUpperCase();
+    const isActiveJob = job.status === "IN_PROGRESS" || job.status === "PAUSED";
+
+    let footerHtml = "";
+    if (isActiveJob) {
+      const pauseResumeBtn = job.status === "PAUSED"
+        ? `<button type="button" class="btn btn-secondary btn-xs btn-transfer-resume" title="Resume transfer">
+             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+             <span>Resume</span>
+           </button>`
+        : `<button type="button" class="btn btn-secondary btn-xs btn-transfer-pause" title="Pause transfer">
+             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+             <span>Pause</span>
+           </button>`;
+
+      // Requirement: Priority can only be set by the sender
+      const priorityControlHtml = job.direction === "OUTGOING"
+        ? `<div class="fdm-priority-control">
+            <span class="fdm-prio-title">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+              Priority
+            </span>
+            <div class="fdm-prio-group" role="group" aria-label="Transfer Priority">
+              <button type="button" class="fdm-prio-btn prio-low ${currentPrio === 'LOW' ? 'active' : ''}" data-prio="LOW" title="Low: Background speed, leaves network free for other work">
+                <span class="fdm-dot"></span> Low
+              </button>
+              <button type="button" class="fdm-prio-btn prio-med ${currentPrio === 'MEDIUM' ? 'active' : ''}" data-prio="MEDIUM" title="Normal: Standard balanced speed">
+                <span class="fdm-dot"></span> Normal
+              </button>
+              <button type="button" class="fdm-prio-btn prio-high ${currentPrio === 'HIGH' ? 'active' : ''}" data-prio="HIGH" title="High: Maximum uncapped transfer throughput">
+                <span class="fdm-dot"></span> High
+              </button>
+            </div>
+          </div>`
+        : `<div class="fdm-priority-control receiver-view">
+            <span class="fdm-prio-readonly-badge" title="Transfer priority is set by sender">
+              <span class="fdm-dot"></span> Priority: <strong class="font-mono fdm-prio-readonly-value">${currentPrio === 'MEDIUM' ? 'Normal' : currentPrio}</strong> <span class="text-muted" style="font-size:10px;">(Sender-set)</span>
+            </span>
+          </div>`;
+
+      footerHtml = `
+        <div class="transfer-card-footer">
+          ${priorityControlHtml}
+          <div class="transfer-card-actions">
+            ${pauseResumeBtn}
+            <button type="button" class="btn btn-danger-outline btn-xs btn-transfer-cancel" title="Cancel transfer">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              <span>Cancel</span>
             </button>
           </div>
         </div>
       `;
-      return;
+    } else {
+      footerHtml = `
+        <div class="transfer-card-footer">
+          <div class="transfer-footer-left">
+            <span class="text-xs text-muted">Priority: <strong class="text-primary font-mono fdm-prio-readonly-value">${currentPrio === 'MEDIUM' ? 'Normal' : currentPrio}</strong></span>
+          </div>
+          <div class="transfer-card-actions">
+            <button type="button" class="btn btn-secondary btn-xs btn-transfer-dismiss" title="Dismiss from list">
+              <span>Dismiss</span>
+            </button>
+          </div>
+        </div>
+      `;
     }
 
-    container.innerHTML = "";
-    jobs.forEach((job) => {
-      const card = document.createElement("div");
-      card.className = "transfer-card";
-      card.dataset.transferId = job.id;
+    const chunkDisplayStyle = job.chunk_size_kb ? "" : "display: none;";
+    const etaDisplayStyle = job.eta_seconds > 0 ? "" : "display: none;";
 
-      const isIncoming = job.direction === "INCOMING";
-      const dirIcon = isIncoming
-        ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="17" x2="7" y1="7" y2="17"/><polyline points="17 17 7 17 7 7"/></svg>`
-        : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="7" x2="17" y1="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>`;
-      const dirText = isIncoming ? "Receiving from" : "Sending to";
-      const peerText = job.peer_username || "Peer";
-
-      let statusBadgeClass = "badge-neutral";
-      if (job.status === "IN_PROGRESS") statusBadgeClass = "badge-info";
-      if (job.status === "PAUSED") statusBadgeClass = "badge-warning";
-      if (job.status === "COMPLETED") statusBadgeClass = "badge-success";
-      if (job.status === "FAILED") statusBadgeClass = "badge-danger";
-      if (job.status === "REJECTED") statusBadgeClass = "badge-warning";
-      if (job.status === "CANCELLED") statusBadgeClass = "badge-neutral";
-
-      let progressClass = "";
-      if (job.status === "COMPLETED") progressClass = "progress-success";
-      if (job.status === "FAILED" || job.status === "REJECTED") progressClass = "progress-danger";
-
-      const currentPrio = (job.priority || "MEDIUM").toUpperCase();
-      const isActiveJob = job.status === "IN_PROGRESS" || job.status === "PAUSED";
-
-      let footerHtml = "";
-      if (isActiveJob) {
-        const pauseResumeBtn = job.status === "PAUSED"
-          ? `<button type="button" class="btn btn-secondary btn-xs btn-transfer-resume" title="Resume transfer">
-               <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-               <span>Resume</span>
-             </button>`
-          : `<button type="button" class="btn btn-secondary btn-xs btn-transfer-pause" title="Pause transfer">
-               <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-               <span>Pause</span>
-             </button>`;
-
-        // Requirement: Priority can only be set by the sender
-        const priorityControlHtml = job.direction === "OUTGOING"
-          ? `<div class="fdm-priority-control">
-              <span class="fdm-prio-title">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                Priority
-              </span>
-              <div class="fdm-prio-group" role="group" aria-label="Transfer Priority">
-                <button type="button" class="fdm-prio-btn prio-low ${currentPrio === 'LOW' ? 'active' : ''}" data-prio="LOW" title="Low: Background speed, leaves network free for other work">
-                  <span class="fdm-dot"></span> Low
-                </button>
-                <button type="button" class="fdm-prio-btn prio-med ${currentPrio === 'MEDIUM' ? 'active' : ''}" data-prio="MEDIUM" title="Normal: Standard balanced speed">
-                  <span class="fdm-dot"></span> Normal
-                </button>
-                <button type="button" class="fdm-prio-btn prio-high ${currentPrio === 'HIGH' ? 'active' : ''}" data-prio="HIGH" title="High: Maximum uncapped transfer throughput">
-                  <span class="fdm-dot"></span> High
-                </button>
-              </div>
-            </div>`
-          : `<div class="fdm-priority-control receiver-view">
-              <span class="fdm-prio-readonly-badge" title="Transfer priority is set by sender">
-                <span class="fdm-dot"></span> Priority: <strong class="font-mono">${currentPrio === 'MEDIUM' ? 'Normal' : currentPrio}</strong> <span class="text-muted" style="font-size:10px;">(Sender-set)</span>
-              </span>
-            </div>`;
-
-        footerHtml = `
-          <div class="transfer-card-footer">
-            ${priorityControlHtml}
-            <div class="transfer-card-actions">
-              ${pauseResumeBtn}
-              <button type="button" class="btn btn-danger-outline btn-xs btn-transfer-cancel" title="Cancel transfer">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                <span>Cancel</span>
-              </button>
-            </div>
-          </div>
-        `;
-      } else {
-        footerHtml = `
-          <div class="transfer-card-footer">
-            <div class="transfer-footer-left">
-              <span class="text-xs text-muted">Priority: <strong class="text-primary font-mono">${currentPrio === 'MEDIUM' ? 'Normal' : currentPrio}</strong></span>
-            </div>
-            <div class="transfer-card-actions">
-              <button type="button" class="btn btn-secondary btn-xs btn-transfer-dismiss" title="Dismiss from list">
-                <span>Dismiss</span>
-              </button>
-            </div>
-          </div>
-        `;
-      }
-
-      card.innerHTML = `
-        <div class="transfer-header">
-          <div class="transfer-title">
-            <span class="transfer-dir-icon">${dirIcon}</span>
-            <span class="transfer-item-name">${escapeHtml(job.name || "Transfer")}</span>
-            <span class="transfer-peer-caption">(${dirText} ${escapeHtml(peerText)})</span>
-          </div>
-          <div>
-            <span class="badge ${statusBadgeClass}">
-              <span class="badge-dot"></span>
-              ${job.status}
-            </span>
-          </div>
+    card.innerHTML = `
+      <div class="transfer-header">
+        <div class="transfer-title">
+          <span class="transfer-dir-icon">${dirIcon}</span>
+          <span class="transfer-item-name">${escapeHtml(job.name || "Transfer")}</span>
+          <span class="transfer-peer-caption">(${dirText} ${escapeHtml(peerText)})</span>
         </div>
-
-        <div class="transfer-stats">
-          <div class="transfer-stats-left">
-            <span class="tabular-nums">${formatBytes(job.transferred_bytes || 0)} / ${formatBytes(job.total_bytes || 0)}</span>
-            <span class="transfer-speed tabular-nums">${job.speed_mbps || 0} MB/s</span>
-            ${job.chunk_size_kb ? `<span class="transfer-chunk-size tabular-nums">(Chunk: ${job.chunk_size_kb}KB)</span>` : ""}
-          </div>
-          <div class="transfer-stats-right">
-            <span class="transfer-percent tabular-nums">${job.percent || 0}%</span>
-            ${job.eta_seconds > 0 ? `<span class="transfer-eta tabular-nums">(${job.eta_seconds}s remaining)</span>` : ""}
-          </div>
+        <div>
+          <span class="badge ${statusBadgeClass}">
+            <span class="badge-dot"></span>
+            ${job.status}
+          </span>
         </div>
+      </div>
 
-        <div class="progress-bar">
-          <div class="progress-fill ${progressClass}" style="width: ${job.percent || 0}%;"></div>
+      <div class="transfer-stats">
+        <div class="transfer-stats-left">
+          <span class="transfer-bytes-text tabular-nums">${formatBytes(job.transferred_bytes || 0)} / ${formatBytes(job.total_bytes || 0)}</span>
+          <span class="transfer-speed tabular-nums">${job.speed_mbps || 0} MB/s</span>
+          <span class="transfer-chunk-size tabular-nums" style="${chunkDisplayStyle}">(Chunk: ${job.chunk_size_kb || 0}KB)</span>
         </div>
+        <div class="transfer-stats-right">
+          <span class="transfer-percent tabular-nums">${job.percent || 0}%</span>
+          <span class="transfer-eta tabular-nums" style="${etaDisplayStyle}">(${job.eta_seconds || 0}s remaining)</span>
+        </div>
+      </div>
 
-        ${footerHtml}
-      `;
+      <div class="progress-bar">
+        <div class="progress-fill ${progressClass}" style="width: ${job.percent || 0}%;"></div>
+      </div>
 
-      // Wire interactive events for priority and actions
-      if (isActiveJob) {
-        card.querySelectorAll(".fdm-prio-btn").forEach((btn) => {
-          btn.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            const newPrio = btn.getAttribute("data-prio");
-            if (!newPrio || newPrio === job.priority) return;
+      ${footerHtml}
+    `;
 
-            // Optimistic active toggle for instantaneous UI feedback
-            job.priority = newPrio;
-            card.querySelectorAll(".fdm-prio-btn").forEach((b) => {
-              b.classList.toggle("active", b.getAttribute("data-prio") === newPrio);
-            });
+    // Wire interactive events for priority and actions
+    if (isActiveJob) {
+      card.querySelectorAll(".fdm-prio-btn").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const newPrio = btn.getAttribute("data-prio");
+          const liveJob = this.activeJobs[job.id] || job;
+          if (!newPrio || newPrio === (liveJob.priority || "MEDIUM").toUpperCase()) return;
 
-            try {
-              const res = await API.updateTransferPriority(job.id, newPrio);
-            } catch (err) {
-              console.error("Failed to update priority:", err);
-            }
+          // Optimistic active toggle for instantaneous UI feedback
+          liveJob.priority = newPrio;
+          card.querySelectorAll(".fdm-prio-btn").forEach((b) => {
+            b.classList.toggle("active", b.getAttribute("data-prio") === newPrio);
           });
+
+          try {
+            await API.updateTransferPriority(job.id, newPrio);
+          } catch (err) {
+            console.error("Failed to update priority:", err);
+          }
         });
+      });
 
-        const btnPause = card.querySelector(".btn-transfer-pause");
-        if (btnPause) {
-          btnPause.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            btnPause.disabled = true;
-            try {
-              await API.pauseTransfer(job.id);
-              job.status = "PAUSED";
-              this.renderActiveTransfers();
-            } catch (err) {
-              console.error("Pause failed:", err);
-            }
-          });
-        }
-
-        const btnResume = card.querySelector(".btn-transfer-resume");
-        if (btnResume) {
-          btnResume.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            btnResume.disabled = true;
-            try {
-              await API.resumeTransfer(job.id);
-              job.status = "IN_PROGRESS";
-              this.renderActiveTransfers();
-            } catch (err) {
-              console.error("Resume failed:", err);
-            }
-          });
-        }
-
-        const btnCancel = card.querySelector(".btn-transfer-cancel");
-        if (btnCancel) {
-          btnCancel.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            btnCancel.disabled = true;
-            try {
-              await API.cancelTransfer(job.id);
-              job.status = "CANCELLED";
-              this.renderActiveTransfers();
-            } catch (err) {
-              console.error("Cancel failed:", err);
-            }
-          });
-        }
-      } else {
-        const btnDismiss = card.querySelector(".btn-transfer-dismiss");
-        if (btnDismiss) {
-          btnDismiss.addEventListener("click", (e) => {
-            e.stopPropagation();
-            delete this.activeJobs[job.id];
+      const btnPause = card.querySelector(".btn-transfer-pause");
+      if (btnPause) {
+        btnPause.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          btnPause.disabled = true;
+          try {
+            await API.pauseTransfer(job.id);
+            const liveJob = this.activeJobs[job.id] || job;
+            liveJob.status = "PAUSED";
             this.renderActiveTransfers();
-          });
-        }
+          } catch (err) {
+            console.error("Pause failed:", err);
+            btnPause.disabled = false;
+          }
+        });
       }
 
-      container.appendChild(card);
-    });
+      const btnResume = card.querySelector(".btn-transfer-resume");
+      if (btnResume) {
+        btnResume.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          btnResume.disabled = true;
+          try {
+            await API.resumeTransfer(job.id);
+            const liveJob = this.activeJobs[job.id] || job;
+            liveJob.status = "IN_PROGRESS";
+            this.renderActiveTransfers();
+          } catch (err) {
+            console.error("Resume failed:", err);
+            btnResume.disabled = false;
+          }
+        });
+      }
+
+      const btnCancel = card.querySelector(".btn-transfer-cancel");
+      if (btnCancel) {
+        btnCancel.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          btnCancel.disabled = true;
+          try {
+            await API.cancelTransfer(job.id);
+            const liveJob = this.activeJobs[job.id] || job;
+            liveJob.status = "CANCELLED";
+            this.renderActiveTransfers();
+          } catch (err) {
+            console.error("Cancel failed:", err);
+            btnCancel.disabled = false;
+          }
+        });
+      }
+    } else {
+      const btnDismiss = card.querySelector(".btn-transfer-dismiss");
+      if (btnDismiss) {
+        btnDismiss.addEventListener("click", (e) => {
+          e.stopPropagation();
+          delete this.activeJobs[job.id];
+          this.renderActiveTransfers();
+        });
+      }
+    }
+
+    return card;
   },
 
   updateSortHeaderIndicators() {
