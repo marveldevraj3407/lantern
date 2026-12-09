@@ -273,6 +273,10 @@ def create_app(custom_app_data_dir: Optional[Path] = None) -> Flask:
             logger.error(f"Failed to initiate transfer: {e}")
             return jsonify({"success": False, "message": str(e)}), 400
 
+    @app.route("/api/transfers/pending", methods=["GET"])
+    def get_pending_transfers():
+        return jsonify({"requests": tcp_server.get_pending_requests()})
+
     @app.route("/api/transfers/<transfer_id>/accept", methods=["POST"])
     def accept_transfer(transfer_id: str):
         ok = transfer_mgr.accept_incoming(transfer_id)

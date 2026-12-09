@@ -74,6 +74,11 @@ const API = {
     return await res.json();
   },
 
+  async getPendingTransfers() {
+    const res = await fetch("/api/transfers/pending");
+    return await res.json();
+  },
+
   async acceptTransfer(transferId) {
     const res = await fetch(`/api/transfers/${transferId}/accept`, { method: "POST" });
     return await res.json();
@@ -187,7 +192,9 @@ const API = {
     evtSource.onmessage = (e) => {
       try {
         const message = JSON.parse(e.data);
-        if (message.event && message.event !== "PING") {
+        if (message.event === "PING") {
+          this.emit("SSE_CONNECTED", message.data || {});
+        } else if (message.event) {
           this.emit(message.event, message.data);
         }
       } catch (err) {

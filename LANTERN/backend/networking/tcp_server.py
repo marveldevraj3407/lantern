@@ -188,6 +188,15 @@ class TCPServer:
                 pass
         logger.info("TCP Transfer Server stopped")
 
+    def get_pending_requests(self) -> list[Dict[str, Any]]:
+        """Return currently pending incoming transfer requests awaiting user decision."""
+        with self._lock:
+            return [
+                dict(entry["payload"])
+                for entry in self._pending_decisions.values()
+                if "payload" in entry
+            ]
+
     def resolve_pending_request(self, transfer_id: str, accept: bool) -> bool:
         """Called by UI API when receiver clicks [ACCEPT] or [REJECT]."""
         with self._lock:
@@ -303,12 +312,7 @@ class TCPServer:
             is_resumed = initial_resume_offset > 0
 
             # Step 2: Notify UI and wait for user's Accept/Reject click
-            decision_event = threading.Event()
-            decision_dict = {"event": decision_event, "accepted": False}
-            with self._lock:
-                self._pending_decisions[transfer_id] = decision_dict
-
-            self.notifier.publish("INCOMING_TRANSFER_REQUEST", {
+            request_payload = {
                 "transfer_id": transfer_id,
                 "sender": sender,
                 "item_name": file_name,
@@ -317,7 +321,13 @@ class TCPServer:
                 "file_count": len(files),
                 "is_resumed": is_resumed,
                 "resume_offset": initial_resume_offset,
-            })
+            }
+            decision_event = threading.Event()
+            decision_dict = {"event": decision_event, "accepted": False, "payload": request_payload}
+            with self._lock:
+                self._pending_decisions[transfer_id] = decision_dict
+
+            self.notifier.publish("INCOMING_TRANSFER_REQUEST", request_payload)
 
             logger.info(f"Waiting for user to accept/reject request {transfer_id} ({file_name})")
             decision_made = decision_event.wait(timeout=self.REQUEST_TIMEOUT_SEC)

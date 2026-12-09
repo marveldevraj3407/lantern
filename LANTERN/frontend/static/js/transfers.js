@@ -15,6 +15,9 @@ const TransfersModule = {
     this.updateSortHeaderIndicators();
     this.refreshHistory();
     this.refreshDownloadedFiles();
+    this.syncPendingRequests();
+    // Fallback sync every 3s so incoming requests appear even if an SSE event was missed on page load/reconnect
+    setInterval(() => this.syncPendingRequests(), 3000);
 
     if (window.location.search.includes("demo=requests")) {
       setTimeout(async () => {
@@ -118,6 +121,10 @@ const TransfersModule = {
   },
 
   setupSSEListeners() {
+    API.on("SSE_CONNECTED", () => {
+      this.syncPendingRequests();
+    });
+
     // 1. Incoming transfer request (stack notification on bottom right)
     API.on("INCOMING_TRANSFER_REQUEST", (req) => {
       const idx = this.pendingIncomingRequests.findIndex((r) => r.transfer_id === req.transfer_id);
@@ -190,6 +197,7 @@ const TransfersModule = {
       }
       this.renderActiveTransfers();
       this.refreshHistory();
+      showToast(`Transfer failed: ${data.error || "Connection error"}`, "error");
     });
 
     // 6. Transfer rejected (notify sender that recipient rejected request)
@@ -241,6 +249,37 @@ const TransfersModule = {
       this.renderActiveTransfers();
       this.refreshHistory();
     });
+  },
+
+  async syncPendingRequests() {
+    try {
+      const data = await API.getPendingTransfers();
+      if (!data || !Array.isArray(data.requests)) return;
+      const serverIds = new Set(data.requests.map((r) => r.transfer_id));
+      let changed = false;
+
+      data.requests.forEach((req) => {
+        if (!this.pendingIncomingRequests.some((r) => r.transfer_id === req.transfer_id)) {
+          this.pendingIncomingRequests.push(req);
+          changed = true;
+        }
+      });
+
+      const beforeLen = this.pendingIncomingRequests.length;
+      this.pendingIncomingRequests = this.pendingIncomingRequests.filter(
+        (r) => serverIds.has(r.transfer_id) || String(r.transfer_id).startsWith("tx-mock-")
+      );
+      if (this.pendingIncomingRequests.length !== beforeLen) {
+        changed = true;
+      }
+
+      if (changed) {
+        this.updateIncomingBadge();
+        this.renderIncomingStack();
+      }
+    } catch (err) {
+      // Ignore transient network errors during background sync
+    }
   },
 
   updateIncomingBadge() {

@@ -71,13 +71,7 @@ const DiscoveryModule = {
           if (f.path) {
             this.applyManualPathString(f.path);
           } else {
-            this.currentSourceItem = {
-              path: f.name,
-              name: f.name,
-              size: f.size,
-              is_folder: false,
-            };
-            this.renderSelectedFile();
+            showToast("Drag-and-drop cannot read full folder path in this browser. Please click 'Choose File' or 'Choose Folder'.", "warning");
           }
         }
       });
@@ -101,13 +95,7 @@ const DiscoveryModule = {
           if (f.path) {
             this.applyManualPathString(f.path);
           } else {
-            this.currentSourceItem = {
-              path: f.name,
-              name: f.name,
-              size: f.size,
-              is_folder: false,
-            };
-            this.renderSelectedFile();
+            showToast("Drag-and-drop cannot read full folder path in this browser. Please click 'Choose File' or 'Choose Folder'.", "warning");
           }
         }
       });
@@ -415,15 +403,37 @@ const DiscoveryModule = {
     try {
       const res = await API.sendTransfer(payload);
       if (res.success) {
+        const itemName = this.currentSourceItem.name;
+        const itemSize = this.currentSourceItem.size || 0;
+        if (Array.isArray(res.transfers) && typeof TransfersModule !== "undefined") {
+          res.transfers.forEach((tx) => {
+            TransfersModule.activeJobs[tx.transfer_id] = {
+              id: tx.transfer_id,
+              direction: "OUTGOING",
+              name: itemName,
+              peer_username: tx.recipient_username || "Peer",
+              total_bytes: itemSize,
+              transferred_bytes: 0,
+              percent: 0,
+              speed_mbps: 0,
+              eta_seconds: 0,
+              priority: payload.priority,
+              status: "PENDING",
+            };
+          });
+          TransfersModule.renderActiveTransfers();
+        }
         // Clear selection after sending
         this.clearSelectedFile();
         // Switch to Active Transfers view
         window.switchTab("tab-transfers");
       } else {
         console.error("Transfer initiation failed:", res.message);
+        showToast(res.message || "Failed to initiate transfer.", "error");
       }
     } catch (err) {
       console.error("Transfer error:", err);
+      showToast(`Transfer error: ${err}`, "error");
     } finally {
       if (btn) btn.disabled = false;
     }
